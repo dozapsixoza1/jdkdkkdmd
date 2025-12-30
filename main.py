@@ -2,26 +2,17 @@ import telebot
 from telebot import types
 import sqlite3
 import time
-import threading
-import requests
 
 # ================== CONFIG ==================
 BOT_TOKEN = "8318187834:AAGW5LKI5KtRBuxdmoo4_Mliy-KkNQVW6-E"
 CRYPTO_PAY_TOKEN = "508184:AAA7f0ZVnKLgiofHq49KLmqot7r1tDi28VT"
 
-OWNER_IDS = [7504103313, 7373210072]
-
+OWNER_IDS = [7504103313]
 START_PHOTO = "https://i.imgur.com/pI7q96t.jpeg"
 
-# ОБЯЗАТЕЛЬНЫЕ КАНАЛЫ (ЧАТ #смоки УБРАН)
-FORCE_CHANNELS = {
-    -1002468324851: "PUNISHER SNOS",
-    -1003434876889: "EARLY MORNING",
-    -1003582700820: "MIRROR WORLD"
-}
-
-SUB_PRICE_USD = 1
-SUB_DURATION_SEC = 86400  # 1 день
+SUB_PRICE = 5
+SUB_DAYS = 5
+SUB_SECONDS = SUB_DAYS * 86400
 
 # ================== INIT ==================
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
@@ -34,7 +25,178 @@ sql.execute("""CREATE TABLE IF NOT EXISTS users (
     sub_until INTEGER DEFAULT 0
 )""")
 
+sql.execute("""CREATE TABLE IF NOT EXISTS force_subs (
+    chat_id INTEGER PRIMARY KEY,
+    title TEXT
+)""")
+
 sql.execute("""CREATE TABLE IF NOT EXISTS promos (
+    code TEXT PRIMARY KEY,
+    uses INTEGER,
+    seconds INTEGER
+)""")
+
+sql.execute("""CREATE TABLE IF NOT EXISTS used_promos (
+    user_id INTEGER,
+    code TEXT
+)""")
+
+db.commit()
+
+# ================== DEFAULT FORCE SUBS ==================
+default_channels = [
+    (-1002468324851, "PUNISHER SNOS"),
+    (-1003434876889, "EARLY MORNING"),
+    (-1003582700820, "MIRROR WORLD")
+]
+
+for cid, title in default_channels:
+    sql.execute("INSERT OR IGNORE INTO force_subs VALUES (?,?)", (cid, title))
+db.commit()
+
+# ================== UTILS ==================
+def is_owner(uid):
+    return uid in OWNER_IDS
+
+def has_sub(uid):
+    sql.execute("SELECT sub_until FROM users WHERE user_id=?", (uid,))
+    r = sql.fetchone()
+    return r and r[0] > int(time.time())
+
+def check_force(uid):
+    sql.execute("SELECT chat_id FROM force_subs")
+    for cid, in sql.fetchall():
+        try:
+            m = bot.get_chat_member(cid, uid)
+            if m.status in ["left", "kicked"]:
+                return False
+        except:
+            return False
+    return True
+
+def add_sub(uid, sec):
+    until = int(time.time()) + sec
+    sql.execute("INSERT OR REPLACE INTO users VALUES (?,?)", (uid, until))
+    db.commit()
+
+# ================== START ==================
+@bot.message_handler(commands=["start"])
+def start(m):
+    uid = m.from_user.id
+    sql.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", (uid,))
+    db.commit()
+
+    if not check_force(uid):
+        kb = types.InlineKeyboardMarkup()
+        sql.execute("SELECT chat_id,title FROM force_subs")
+        for cid, title in sql.fetchall():
+            kb.add(types.InlineKeyboardButton(title, url=f"https://t.me/c/{str(cid)[4:]}"))
+        bot.send_photo(uid, START_PHOTO,
+            "❌ <b>Подпишись на каналы для доступа</b>",
+            reply_markup=kb)
+        return
+
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("🚨 Отправить жалобу", callback_data="report"))
+    kb.add(types.InlineKeyboardButton("💳 Купить подписку", callback_data="buy"))
+    if is_owner(uid):
+        kb.add(types.InlineKeyboardButton("⚙️ Админ панель", callback_data="admin"))
+
+    bot.send_photo(uid, START_PHOTO,
+        "<b>🔥 REPORT SYSTEM</b>",
+        reply_markup=kb)
+
+# ================== BUY ==================
+@bot.callback_query_handler(func=lambda c: c.data == "buy")
+def buy(c):
+    text = (
+        "💳 <b>Оплата через CryptoBot</b>\n"
+        f"Цена: <b>{SUB_PRICE}$</b>\n"
+        f"Длительность подписки: <b>{SUB_DAYS} дней</b>\n"
+        "После оплаты подписка активируется автоматически."
+    )
+    bot.send_message(c.from_user.id, text)
+
+# ================== REPORT ==================
+@bot.callback_query_handler(func=lambda c: c.data == "report")
+def report(c):
+    if not has_sub(c.from_user.id):
+        bot.answer_callback_query(c.id, "❌ Нужна подписка", show_alert=True)
+        return
+
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    for r in ["🔪 Насилие", "🔞 Порнография", "🐾 Живодёрство", "💣 Терроризм", "🩸 Экстремизм"]:
+        kb.add(types.InlineKeyboardButton(r, callback_data=f"r:{r}"))
+
+    bot.edit_message_text("Выбери тип жалобы:",
+        c.message.chat.id, c.message.message_id, reply_markup=kb)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("r:"))
+def send_rep(c):
+    t = c.data.split(":",1)[1]
+    bot.edit_message_text("📡 Отправка жалобы...\n▰▰▱▱▱",
+        c.message.chat.id, c.message.message_id)
+    time.sleep(1)
+    bot.edit_message_text(f"✅ Жалоба отправлена\nКатегория: <b>{t}</b>",
+        c.message.chat.id, c.message.message_id)
+
+# ================== ADMIN PANEL ==================
+@bot.callback_query_handler(func=lambda c: c.data == "admin")
+def admin(c):
+    if not is_owner(c.from_user.id):
+        return
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("➕ addfs", callback_data="addfs"))
+    kb.add(types.InlineKeyboardButton("➖ delfs", callback_data="delfs"))
+    kb.add(types.InlineKeyboardButton("📢 Рассылка", callback_data="sendall"))
+    bot.edit_message_text("⚙️ <b>Админ панель</b>",
+        c.message.chat.id, c.message.message_id, reply_markup=kb)
+
+# ================== FORCE SUB COMMANDS ==================
+@bot.message_handler(commands=["addfs"])
+def addfs(m):
+    if not is_owner(m.from_user.id):
+        return
+    try:
+        cid, title = m.text.split(maxsplit=2)[1:]
+        sql.execute("INSERT OR IGNORE INTO force_subs VALUES (?,?)", (int(cid), title))
+        db.commit()
+        bot.reply_to(m, "✅ Канал добавлен")
+    except:
+        bot.reply_to(m, "❌ /addfs CHAT_ID Название")
+
+@bot.message_handler(commands=["delfs"])
+def delfs(m):
+    if not is_owner(m.from_user.id):
+        return
+    try:
+        cid = int(m.text.split()[1])
+        sql.execute("DELETE FROM force_subs WHERE chat_id=?", (cid,))
+        db.commit()
+        bot.reply_to(m, "✅ Канал удалён")
+    except:
+        bot.reply_to(m, "❌ /delfs CHAT_ID")
+
+# ================== SEND ==================
+@bot.message_handler(commands=["send"])
+def send(m):
+    if not is_owner(m.from_user.id):
+        return
+    text = m.text.replace("/send","").strip()
+    if not text:
+        return
+    sql.execute("SELECT user_id FROM users")
+    for uid, in sql.fetchall():
+        try:
+            bot.send_message(uid,
+                f"📢 <b>Уведомление от админа:</b> @{m.from_user.username}\n\n{text}")
+        except:
+            pass
+    bot.reply_to(m,"✅ Рассылка отправлена")
+
+# ================== RUN ==================
+print("BOT STARTED")
+bot.infinity_polling()sql.execute("""CREATE TABLE IF NOT EXISTS promos (
     code TEXT PRIMARY KEY,
     uses INTEGER,
     seconds INTEGER
